@@ -1,0 +1,6 @@
+{
+  "name": "LP-GHI FINANCE",
+  "description": "Grand Hospitality Institute – Financial Management System untuk pengelolaan keuangan lembaga pendidikan dan pelatihan perhotelan secara terintegrasi.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

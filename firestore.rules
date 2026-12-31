@@ -1,0 +1,766 @@
+rules_version = '2';
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // Global default-deny safety net
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // ---------- Core Primitives ----------
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isVerified() {
+      return isSignedIn() && request.auth.token.email_verified == true;
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isNonEmptyStr(val, maxLen) {
+      return val is string && val.size() >= 1 && val.size() <= maxLen;
+    }
+
+    function isOptStr(val, maxLen) {
+      return val is string && val.size() <= maxLen;
+    }
+
+    function isPosNum(val) {
+      return (val is int || val is float) && val > 0;
+    }
+
+    function isNonNegNum(val) {
+      return (val is int || val is float) && val >= 0;
+    }
+
+    function isBootstrappedAdmin() {
+      return isVerified() && (
+        request.auth.token.email.lower() in [
+          'acehilman678@gmail.com',
+          'budisetiadji4@gmail.com'
+        ]
+      );
+    }
+
+    function userDocPath(uid) {
+      return /databases/$(database)/documents/users/$(uid);
+    }
+
+    function hasActiveProfile() {
+      return isVerified()
+        && exists(userDocPath(request.auth.uid))
+        && get(userDocPath(request.auth.uid)).data.active == true;
+    }
+
+    function isAdmin() {
+      return isBootstrappedAdmin()
+        || (hasActiveProfile() && get(userDocPath(request.auth.uid)).data.role == 'admin');
+    }
+
+    function isBendahara() {
+      return hasActiveProfile() && get(userDocPath(request.auth.uid)).data.role == 'bendahara';
+    }
+
+    function isPimpinan() {
+      return hasActiveProfile() && get(userDocPath(request.auth.uid)).data.role == 'pimpinan';
+    }
+
+    function canWriteFinance() {
+      return isAdmin() || isBendahara();
+    }
+
+    function canReadFinance() {
+      return isAdmin() || isBendahara() || isPimpinan();
+    }
+
+    function emailKey(email) {
+      return email.lower().replace('[^a-z0-9]', '_');
+    }
+
+    // ---------- Validation Blueprints ----------
+    function isValidSettings(data) {
+      return data.keys().hasAll(['namaLembaga', 'namaAplikasi', 'tahunBuku'])
+        && data.keys().hasOnly([
+          'namaLembaga', 'namaAplikasi', 'subjudul', 'alamat', 'telepon', 'email',
+          'website', 'logoUrl', 'bankUtama', 'nomorRekening', 'atasNamaRekening',
+          'tahunBuku', 'namaPimpinan', 'namaBendahara', 'updatedAt'
+        ])
+        && isNonEmptyStr(data.namaLembaga, 160)
+        && isNonEmptyStr(data.namaAplikasi, 100)
+        && (!('subjudul' in data) || isOptStr(data.subjudul, 200))
+        && (!('alamat' in data) || isOptStr(data.alamat, 400))
+        && (!('telepon' in data) || isOptStr(data.telepon, 40))
+        && (!('email' in data) || isOptStr(data.email, 120))
+        && (!('website' in data) || isOptStr(data.website, 160))
+        && (!('logoUrl' in data) || isOptStr(data.logoUrl, 500))
+        && (!('bankUtama' in data) || isOptStr(data.bankUtama, 120))
+        && (!('nomorRekening' in data) || isOptStr(data.nomorRekening, 60))
+        && (!('atasNamaRekening' in data) || isOptStr(data.atasNamaRekening, 160))
+        && (data.tahunBuku is int || data.tahunBuku is float) && data.tahunBuku >= 2000 && data.tahunBuku <= 2100
+        && (!('namaPimpinan' in data) || isOptStr(data.namaPimpinan, 120))
+        && (!('namaBendahara' in data) || isOptStr(data.namaBendahara, 120))
+        && (!('updatedAt' in data) || isOptStr(data.updatedAt, 40));
+    }
+
+    function isValidUserProfile(data) {
+      return data.keys().hasAll(['uid', 'email', 'displayName', 'role', 'active'])
+        && data.keys().hasOnly(['uid', 'email', 'displayName', 'role', 'active', 'createdAt', 'updatedAt'])
+        && isNonEmptyStr(data.uid, 128)
+        && isNonEmptyStr(data.email, 120)
+        && isNonEmptyStr(data.displayName, 120)
+        && data.role in ['admin', 'bendahara', 'pimpinan']
+        && data.active is bool
+        && (!('createdAt' in data) || isOptStr(data.createdAt, 40))
+        && (!('updatedAt' in data) || isOptStr(data.updatedAt, 40));
+    }
+
+    function isValidRoleAssignment(data) {
+      return data.keys().hasAll(['email', 'displayName', 'role', 'active'])
+        && data.keys().hasOnly(['email', 'displayName', 'role', 'active', 'updatedAt', 'updatedBy'])
+        && isNonEmptyStr(data.email, 120)
+        && isNonEmptyStr(data.displayName, 120)
+        && data.role in ['admin', 'bendahara', 'pimpinan']
+        && data.active is bool
+        && (!('updatedAt' in data) || isOptStr(data.updatedAt, 40))
+        && (!('updatedBy' in data) || isOptStr(data.updatedBy, 128));
+    }
+
+    function isValidStudent(data) {
+      return data.keys().hasAll(['nis', 'nama', 'program', 'angkatan', 'totalBiaya', 'status'])
+        && data.keys().hasOnly([
+          'nis', 'nama', 'jenisKelamin', 'alamat', 'whatsapp', 'program', 'angkatan',
+          'tanggalMasuk', 'totalBiaya', 'status', 'createdAt', 'updatedAt', 'createdBy'
+        ])
+        && isNonEmptyStr(data.nis, 40)
+        && isNonEmptyStr(data.nama, 160)
+        && (!('jenisKelamin' in data) || data.jenisKelamin in ['Laki-laki', 'Perempuan'])
+        && (!('alamat' in data) || isOptStr(data.alamat, 400))
+        && (!('whatsapp' in data) || isOptStr(data.whatsapp, 30))
+        && isNonEmptyStr(data.program, 120)
+        && isNonEmptyStr(data.angkatan, 40)
+        && (!('tanggalMasuk' in data) || isOptStr(data.tanggalMasuk, 20))
+        && isNonNegNum(data.totalBiaya)
+        && data.status in ['Aktif', 'Lulus', 'Cuti', 'Nonaktif']
+        && (!('createdAt' in data) || isOptStr(data.createdAt, 40))
+        && (!('updatedAt' in data) || isOptStr(data.updatedAt, 40))
+        && (!('createdBy' in data) || isOptStr(data.createdBy, 128));
+    }
+
+    function isValidTeacher(data) {
+      return data.keys().hasAll(['nama', 'mataPelajaran', 'tarifPerJam', 'aktif'])
+        && data.keys().hasOnly(['nama', 'mataPelajaran', 'tarifPerJam', 'whatsapp', 'aktif', 'createdAt', 'updatedAt'])
+        && isNonEmptyStr(data.nama, 160)
+        && isNonEmptyStr(data.mataPelajaran, 160)
+        && isNonNegNum(data.tarifPerJam)
+        && (!('whatsapp' in data) || isOptStr(data.whatsapp, 30))
+        && data.aktif is bool
+        && (!('createdAt' in data) || isOptStr(data.createdAt, 40))
+        && (!('updatedAt' in data) || isOptStr(data.updatedAt, 40));
+    }
+
+    function isValidStaff(data) {
+      return data.keys().hasAll(['nama', 'jabatan', 'gajiPokok', 'aktif'])
+        && data.keys().hasOnly(['nama', 'jabatan', 'gajiPokok', 'tunjanganDefault', 'whatsapp', 'aktif', 'createdAt', 'updatedAt'])
+        && isNonEmptyStr(data.nama, 160)
+        && isNonEmptyStr(data.jabatan, 120)
+        && isNonNegNum(data.gajiPokok)
+        && (!('tunjanganDefault' in data) || isNonNegNum(data.tunjanganDefault))
+        && (!('whatsapp' in data) || isOptStr(data.whatsapp, 30))
+        && data.aktif is bool
+        && (!('createdAt' in data) || isOptStr(data.createdAt, 40))
+        && (!('updatedAt' in data) || isOptStr(data.updatedAt, 40));
+    }
+
+    function isValidCashAccount(data) {
+      return data.keys().hasAll(['kode', 'nama', 'jenis', 'saldoAwal', 'saldoBerjalan', 'coaKode', 'aktif'])
+        && data.keys().hasOnly([
+          'kode', 'nama', 'jenis', 'nomorRekening', 'bankNama', 'saldoAwal',
+          'saldoBerjalan', 'coaKode', 'aktif', 'createdAt', 'updatedAt'
+        ])
+        && isNonEmptyStr(data.kode, 30)
+        && isNonEmptyStr(data.nama, 120)
+        && data.jenis in ['kas', 'bank', 'lainnya']
+        && (!('nomorRekening' in data) || isOptStr(data.nomorRekening, 60))
+        && (!('bankNama' in data) || isOptStr(data.bankNama, 80))
+        && (data.saldoAwal is int || data.saldoAwal is float)
+        && (data.saldoBerjalan is int || data.saldoBerjalan is float)
+        && isNonEmptyStr(data.coaKode, 20)
+        && data.aktif is bool
+        && (!('createdAt' in data) || isOptStr(data.createdAt, 40))
+        && (!('updatedAt' in data) || isOptStr(data.updatedAt, 40));
+    }
+
+    function isValidCoa(data) {
+      return data.keys().hasAll(['kode', 'nama', 'tipe', 'saldoNormal', 'aktif'])
+        && data.keys().hasOnly(['kode', 'nama', 'tipe', 'saldoNormal', 'kategori', 'aktif'])
+        && isNonEmptyStr(data.kode, 20)
+        && isNonEmptyStr(data.nama, 120)
+        && data.tipe in ['aset', 'kewajiban', 'ekuitas', 'pendapatan', 'beban']
+        && data.saldoNormal in ['debit', 'kredit']
+        && (!('kategori' in data) || isOptStr(data.kategori, 80))
+        && data.aktif is bool;
+    }
+
+    function isValidIncome(data) {
+      return data.keys().hasAll(['nomorTransaksi', 'tanggal', 'kategori', 'nominal', 'akunId', 'sumberModul', 'status'])
+        && data.keys().hasOnly([
+          'nomorTransaksi', 'tanggal', 'kategori', 'sumber', 'keterangan', 'nominal',
+          'metodePembayaran', 'akunId', 'akunNama', 'coaKode', 'petugas', 'buktiRef',
+          'sumberModul', 'refId', 'journalId', 'status', 'alasanBatal', 'createdAt',
+          'updatedAt', 'createdBy'
+        ])
+        && isNonEmptyStr(data.nomorTransaksi, 40)
+        && isNonEmptyStr(data.tanggal, 20)
+        && isNonEmptyStr(data.kategori, 100)
+        && (!('sumber' in data) || isOptStr(data.sumber, 160))
+        && (!('keterangan' in data) || isOptStr(data.keterangan, 400))
+        && isPosNum(data.nominal)
+        && (!('metodePembayaran' in data) || isOptStr(data.metodePembayaran, 40))
+        && isNonEmptyStr(data.akunId, 128)
+        && (!('akunNama' in data) || isOptStr(data.akunNama, 120))
+        && (!('coaKode' in data) || isOptStr(data.coaKode, 20))
+        && (!('petugas' in data) || isOptStr(data.petugas, 120))
+        && (!('buktiRef' in data) || isOptStr(data.buktiRef, 500))
+        && data.sumberModul in ['manual', 'pembayaran_siswa']
+        && (!('refId' in data) || isOptStr(data.refId, 128))
+        && (!('journalId' in data) || isOptStr(data.journalId, 128))
+        && data.status in ['sah', 'dibatalkan']
+        && (!('alasanBatal' in data) || isOptStr(data.alasanBatal, 300))
+        && (!('createdAt' in data) || isOptStr(data.createdAt, 40))
+        && (!('updatedAt' in data) || isOptStr(data.updatedAt, 40))
+        && (!('createdBy' in data) || isOptStr(data.createdBy, 128));
+    }
+
+    function isValidExpense(data) {
+      return data.keys().hasAll(['nomorTransaksi', 'tanggal', 'kategori', 'nominal', 'akunId', 'sumberModul', 'status'])
+        && data.keys().hasOnly([
+          'nomorTransaksi', 'tanggal', 'kategori', 'keterangan', 'nominal',
+          'metodePembayaran', 'akunId', 'akunNama', 'coaKode', 'penerima', 'petugas',
+          'buktiRef', 'sumberModul', 'refId', 'journalId', 'status', 'alasanBatal',
+          'createdAt', 'updatedAt', 'createdBy'
+        ])
+        && isNonEmptyStr(data.nomorTransaksi, 40)
+        && isNonEmptyStr(data.tanggal, 20)
+        && isNonEmptyStr(data.kategori, 100)
+        && (!('keterangan' in data) || isOptStr(data.keterangan, 400))
+        && isPosNum(data.nominal)
+        && (!('metodePembayaran' in data) || isOptStr(data.metodePembayaran, 40))
+        && isNonEmptyStr(data.akunId, 128)
+        && (!('akunNama' in data) || isOptStr(data.akunNama, 120))
+        && (!('coaKode' in data) || isOptStr(data.coaKode, 20))
+        && (!('penerima' in data) || isOptStr(data.penerima, 160))
+        && (!('petugas' in data) || isOptStr(data.petugas, 120))
+        && (!('buktiRef' in data) || isOptStr(data.buktiRef, 500))
+        && data.sumberModul in ['manual', 'honor_pengajar', 'gaji_staf']
+        && (!('refId' in data) || isOptStr(data.refId, 128))
+        && (!('journalId' in data) || isOptStr(data.journalId, 128))
+        && data.status in ['sah', 'dibatalkan']
+        && (!('alasanBatal' in data) || isOptStr(data.alasanBatal, 300))
+        && (!('createdAt' in data) || isOptStr(data.createdAt, 40))
+        && (!('updatedAt' in data) || isOptStr(data.updatedAt, 40))
+        && (!('createdBy' in data) || isOptStr(data.createdBy, 128));
+    }
+
+    function isValidStudentPayment(data) {
+      return data.keys().hasAll(['nomorKuitansi', 'studentId', 'jenisPembayaran', 'tanggal', 'nominal', 'akunId', 'status'])
+        && data.keys().hasOnly([
+          'nomorKuitansi', 'studentId', 'studentNis', 'studentNama', 'program', 'angkatan',
+          'jenisPembayaran', 'tanggal', 'nominal', 'metodePembayaran', 'akunId', 'akunNama',
+          'keterangan', 'petugas', 'buktiRef', 'incomeId', 'journalId', 'invoiceId', 'invoiceNomor',
+          'status', 'alasanBatal', 'createdAt', 'updatedAt', 'createdBy'
+        ])
+        && isNonEmptyStr(data.nomorKuitansi, 40)
+        && isNonEmptyStr(data.studentId, 128)
+        && (!('studentNis' in data) || isOptStr(data.studentNis, 40))
+        && (!('studentNama' in data) || isOptStr(data.studentNama, 160))
+        && (!('program' in data) || isOptStr(data.program, 120))
+        && (!('angkatan' in data) || isOptStr(data.angkatan, 40))
+        && data.jenisPembayaran in ['pendaftaran', 'dp', 'cicilan', 'pelunasan']
+        && isNonEmptyStr(data.tanggal, 20)
+        && isPosNum(data.nominal)
+        && (!('metodePembayaran' in data) || isOptStr(data.metodePembayaran, 40))
+        && isNonEmptyStr(data.akunId, 128)
+        && (!('akunNama' in data) || isOptStr(data.akunNama, 120))
+        && (!('keterangan' in data) || isOptStr(data.keterangan, 300))
+        && (!('petugas' in data) || isOptStr(data.petugas, 120))
+        && (!('buktiRef' in data) || isOptStr(data.buktiRef, 500))
+        && (!('incomeId' in data) || isOptStr(data.incomeId, 128))
+        && (!('journalId' in data) || isOptStr(data.journalId, 128))
+        && (!('invoiceId' in data) || isOptStr(data.invoiceId, 128))
+        && (!('invoiceNomor' in data) || isOptStr(data.invoiceNomor, 40))
+        && data.status in ['sah', 'dibatalkan']
+        && (!('alasanBatal' in data) || isOptStr(data.alasanBatal, 300))
+        && (!('createdAt' in data) || isOptStr(data.createdAt, 40))
+        && (!('updatedAt' in data) || isOptStr(data.updatedAt, 40))
+        && (!('createdBy' in data) || isOptStr(data.createdBy, 128));
+    }
+
+    function isValidInvoiceSettings(data) {
+      return data.keys().hasAll(['prefix', 'receiptPrefix', 'defaultDueDays'])
+        && data.keys().hasOnly([
+          'prefix', 'receiptPrefix', 'defaultDueDays', 'defaultNotes', 'termsText',
+          'bankName', 'bankAccountNo', 'bankAccountHolder', 'signatoryName', 'signatoryTitle',
+          'autoMarkOverdue', 'updatedAt'
+        ])
+        && isNonEmptyStr(data.prefix, 30)
+        && isNonEmptyStr(data.receiptPrefix, 30)
+        && isPosNum(data.defaultDueDays)
+        && (!('defaultNotes' in data) || isOptStr(data.defaultNotes, 600))
+        && (!('termsText' in data) || isOptStr(data.termsText, 800))
+        && (!('bankName' in data) || isOptStr(data.bankName, 120))
+        && (!('bankAccountNo' in data) || isOptStr(data.bankAccountNo, 60))
+        && (!('bankAccountHolder' in data) || isOptStr(data.bankAccountHolder, 160))
+        && (!('signatoryName' in data) || isOptStr(data.signatoryName, 120))
+        && (!('signatoryTitle' in data) || isOptStr(data.signatoryTitle, 120))
+        && (!('autoMarkOverdue' in data) || data.autoMarkOverdue is bool)
+        && (!('updatedAt' in data) || isOptStr(data.updatedAt, 40));
+    }
+
+    function isValidInvoiceCounter(data) {
+      return data.keys().hasAll(['prefix', 'tahun', 'lastNumber'])
+        && data.keys().hasOnly(['prefix', 'tahun', 'lastNumber', 'updatedAt'])
+        && isNonEmptyStr(data.prefix, 30)
+        && (data.tahun is int) && data.tahun >= 2000 && data.tahun <= 2100
+        && (data.lastNumber is int) && data.lastNumber >= 0
+        && (!('updatedAt' in data) || isOptStr(data.updatedAt, 40));
+    }
+
+    function isValidInvoice(data) {
+      return data.keys().hasAll([
+          'nomorInvoice', 'tahun', 'nomorUrut', 'tanggalInvoice', 'tanggalJatuhTempo',
+          'studentId', 'studentNama', 'totalTagihan', 'totalPembayaran', 'sisaTagihan', 'status', 'items'
+        ])
+        && data.keys().hasOnly([
+          'nomorInvoice', 'tahun', 'nomorUrut', 'tanggalInvoice', 'tanggalJatuhTempo',
+          'studentId', 'studentNis', 'studentNama', 'studentWhatsapp', 'program', 'angkatan',
+          'biayaPendidikan', 'uangPendaftaran', 'biayaPelatihan', 'biayaLainnya',
+          'totalBiaya', 'diskon', 'totalTagihan', 'totalPembayaran', 'sisaTagihan',
+          'status', 'items', 'catatan', 'alasanDuplikat', 'alasanBatal',
+          'dibuatOleh', 'createdAt', 'updatedAt', 'createdBy'
+        ])
+        && isNonEmptyStr(data.nomorInvoice, 40)
+        && (data.tahun is int) && data.tahun >= 2000 && data.tahun <= 2100
+        && (data.nomorUrut is int) && data.nomorUrut >= 1
+        && isNonEmptyStr(data.tanggalInvoice, 20)
+        && isNonEmptyStr(data.tanggalJatuhTempo, 20)
+        && isNonEmptyStr(data.studentId, 128)
+        && (!('studentNis' in data) || isOptStr(data.studentNis, 40))
+        && isNonEmptyStr(data.studentNama, 160)
+        && (!('studentWhatsapp' in data) || isOptStr(data.studentWhatsapp, 30))
+        && (!('program' in data) || isOptStr(data.program, 120))
+        && (!('angkatan' in data) || isOptStr(data.angkatan, 40))
+        && (!('biayaPendidikan' in data) || isNonNegNum(data.biayaPendidikan))
+        && (!('uangPendaftaran' in data) || isNonNegNum(data.uangPendaftaran))
+        && (!('biayaPelatihan' in data) || isNonNegNum(data.biayaPelatihan))
+        && (!('biayaLainnya' in data) || isNonNegNum(data.biayaLainnya))
+        && (!('totalBiaya' in data) || isNonNegNum(data.totalBiaya))
+        && (!('diskon' in data) || isNonNegNum(data.diskon))
+        && isNonNegNum(data.totalTagihan)
+        && isNonNegNum(data.totalPembayaran)
+        && isNonNegNum(data.sisaTagihan)
+        && data.status in ['DRAFT', 'BELUM_LUNAS', 'DIBAYAR_SEBAGIAN', 'LUNAS', 'JATUH_TEMPO', 'DIBATALKAN']
+        && data.items is list && data.items.size() >= 1 && data.items.size() <= 15
+        && data.items[0] is map
+        && (!('catatan' in data) || isOptStr(data.catatan, 600))
+        && (!('alasanDuplikat' in data) || isOptStr(data.alasanDuplikat, 300))
+        && (!('alasanBatal' in data) || isOptStr(data.alasanBatal, 300))
+        && (!('dibuatOleh' in data) || isOptStr(data.dibuatOleh, 120))
+        && (!('createdAt' in data) || isOptStr(data.createdAt, 40))
+        && (!('updatedAt' in data) || isOptStr(data.updatedAt, 40))
+        && (!('createdBy' in data) || isOptStr(data.createdBy, 128));
+    }
+
+    function isValidInvoicePayment(data) {
+      return data.keys().hasAll([
+          'invoiceId', 'nomorInvoice', 'nomorKwitansi', 'studentId',
+          'tanggalPembayaran', 'nominal', 'metode', 'akunId', 'idempotencyKey', 'statusTransaksi'
+        ])
+        && data.keys().hasOnly([
+          'invoiceId', 'nomorInvoice', 'nomorKwitansi', 'studentId', 'studentNis', 'studentNama',
+          'program', 'angkatan', 'tanggalPembayaran', 'nominal', 'sisaSetelahBayar',
+          'metode', 'akunId', 'akunNama', 'petugas', 'keterangan', 'idempotencyKey',
+          'studentPaymentId', 'incomeId', 'journalId', 'statusTransaksi', 'alasanBatal',
+          'createdAt', 'updatedAt', 'createdBy'
+        ])
+        && isNonEmptyStr(data.invoiceId, 128)
+        && isNonEmptyStr(data.nomorInvoice, 40)
+        && isNonEmptyStr(data.nomorKwitansi, 40)
+        && isNonEmptyStr(data.studentId, 128)
+        && (!('studentNis' in data) || isOptStr(data.studentNis, 40))
+        && (!('studentNama' in data) || isOptStr(data.studentNama, 160))
+        && (!('program' in data) || isOptStr(data.program, 120))
+        && (!('angkatan' in data) || isOptStr(data.angkatan, 40))
+        && isNonEmptyStr(data.tanggalPembayaran, 20)
+        && isPosNum(data.nominal)
+        && (!('sisaSetelahBayar' in data) || isNonNegNum(data.sisaSetelahBayar))
+        && isNonEmptyStr(data.metode, 40)
+        && isNonEmptyStr(data.akunId, 128)
+        && (!('akunNama' in data) || isOptStr(data.akunNama, 120))
+        && (!('petugas' in data) || isOptStr(data.petugas, 120))
+        && (!('keterangan' in data) || isOptStr(data.keterangan, 300))
+        && isNonEmptyStr(data.idempotencyKey, 128)
+        && (!('studentPaymentId' in data) || isOptStr(data.studentPaymentId, 128))
+        && (!('incomeId' in data) || isOptStr(data.incomeId, 128))
+        && (!('journalId' in data) || isOptStr(data.journalId, 128))
+        && data.statusTransaksi in ['sah', 'dibatalkan']
+        && (!('alasanBatal' in data) || isOptStr(data.alasanBatal, 300))
+        && (!('createdAt' in data) || isOptStr(data.createdAt, 40))
+        && (!('updatedAt' in data) || isOptStr(data.updatedAt, 40))
+        && (!('createdBy' in data) || isOptStr(data.createdBy, 128));
+    }
+
+    function isValidTeacherHonor(data) {
+      return data.keys().hasAll(['nomorTransaksi', 'teacherId', 'periode', 'jumlahJam', 'tarifPerJam', 'totalHonor', 'status'])
+        && data.keys().hasOnly([
+          'nomorTransaksi', 'teacherId', 'teacherNama', 'mataPelajaran', 'periode',
+          'jumlahJam', 'tarifPerJam', 'totalHonor', 'tanggalBayar', 'akunId', 'akunNama',
+          'metodePembayaran', 'status', 'expenseId', 'journalId', 'keterangan',
+          'alasanBatal', 'createdAt', 'updatedAt', 'createdBy'
+        ])
+        && isNonEmptyStr(data.nomorTransaksi, 40)
+        && isNonEmptyStr(data.teacherId, 128)
+        && (!('teacherNama' in data) || isOptStr(data.teacherNama, 160))
+        && (!('mataPelajaran' in data) || isOptStr(data.mataPelajaran, 160))
+        && isNonEmptyStr(data.periode, 40)
+        && isPosNum(data.jumlahJam)
+        && isPosNum(data.tarifPerJam)
+        && isPosNum(data.totalHonor)
+        && (!('tanggalBayar' in data) || isOptStr(data.tanggalBayar, 20))
+        && (!('akunId' in data) || isOptStr(data.akunId, 128))
+        && (!('akunNama' in data) || isOptStr(data.akunNama, 120))
+        && (!('metodePembayaran' in data) || isOptStr(data.metodePembayaran, 40))
+        && data.status in ['belum_dibayar', 'dibayar', 'dibatalkan']
+        && (!('expenseId' in data) || isOptStr(data.expenseId, 128))
+        && (!('journalId' in data) || isOptStr(data.journalId, 128))
+        && (!('keterangan' in data) || isOptStr(data.keterangan, 300))
+        && (!('alasanBatal' in data) || isOptStr(data.alasanBatal, 300))
+        && (!('createdAt' in data) || isOptStr(data.createdAt, 40))
+        && (!('updatedAt' in data) || isOptStr(data.updatedAt, 40))
+        && (!('createdBy' in data) || isOptStr(data.createdBy, 128));
+    }
+
+    function isValidStaffSalary(data) {
+      return data.keys().hasAll(['nomorTransaksi', 'staffId', 'periode', 'gajiPokok', 'totalBayar', 'status'])
+        && data.keys().hasOnly([
+          'nomorTransaksi', 'staffId', 'staffNama', 'jabatan', 'periode', 'gajiPokok',
+          'tunjangan', 'potongan', 'totalBayar', 'tanggalBayar', 'akunId', 'akunNama',
+          'metodePembayaran', 'status', 'expenseId', 'journalId', 'keterangan',
+          'alasanBatal', 'createdAt', 'updatedAt', 'createdBy'
+        ])
+        && isNonEmptyStr(data.nomorTransaksi, 40)
+        && isNonEmptyStr(data.staffId, 128)
+        && (!('staffNama' in data) || isOptStr(data.staffNama, 160))
+        && (!('jabatan' in data) || isOptStr(data.jabatan, 120))
+        && isNonEmptyStr(data.periode, 40)
+        && isNonNegNum(data.gajiPokok)
+        && (!('tunjangan' in data) || isNonNegNum(data.tunjangan))
+        && (!('potongan' in data) || isNonNegNum(data.potongan))
+        && isPosNum(data.totalBayar)
+        && (!('tanggalBayar' in data) || isOptStr(data.tanggalBayar, 20))
+        && (!('akunId' in data) || isOptStr(data.akunId, 128))
+        && (!('akunNama' in data) || isOptStr(data.akunNama, 120))
+        && (!('metodePembayaran' in data) || isOptStr(data.metodePembayaran, 40))
+        && data.status in ['belum_dibayar', 'dibayar', 'dibatalkan']
+        && (!('expenseId' in data) || isOptStr(data.expenseId, 128))
+        && (!('journalId' in data) || isOptStr(data.journalId, 128))
+        && (!('keterangan' in data) || isOptStr(data.keterangan, 300))
+        && (!('alasanBatal' in data) || isOptStr(data.alasanBatal, 300))
+        && (!('createdAt' in data) || isOptStr(data.createdAt, 40))
+        && (!('updatedAt' in data) || isOptStr(data.updatedAt, 40))
+        && (!('createdBy' in data) || isOptStr(data.createdBy, 128));
+    }
+
+    function isValidCashMutation(data) {
+      return data.keys().hasAll(['nomorTransaksi', 'tanggal', 'tipe', 'nominal', 'status'])
+        && data.keys().hasOnly([
+          'nomorTransaksi', 'tanggal', 'tipe', 'dariAkunId', 'dariAkunNama',
+          'keAkunId', 'keAkunNama', 'nominal', 'keterangan', 'refModul', 'refId',
+          'journalId', 'status', 'createdAt', 'createdBy'
+        ])
+        && isNonEmptyStr(data.nomorTransaksi, 40)
+        && isNonEmptyStr(data.tanggal, 20)
+        && data.tipe in ['masuk', 'keluar', 'transfer']
+        && (!('dariAkunId' in data) || isOptStr(data.dariAkunId, 128))
+        && (!('dariAkunNama' in data) || isOptStr(data.dariAkunNama, 120))
+        && (!('keAkunId' in data) || isOptStr(data.keAkunId, 128))
+        && (!('keAkunNama' in data) || isOptStr(data.keAkunNama, 120))
+        && isPosNum(data.nominal)
+        && (!('keterangan' in data) || isOptStr(data.keterangan, 300))
+        && (!('refModul' in data) || isOptStr(data.refModul, 40))
+        && (!('refId' in data) || isOptStr(data.refId, 128))
+        && (!('journalId' in data) || isOptStr(data.journalId, 128))
+        && data.status in ['sah', 'dibatalkan']
+        && (!('createdAt' in data) || isOptStr(data.createdAt, 40))
+        && (!('createdBy' in data) || isOptStr(data.createdBy, 128));
+    }
+
+    function isValidJournal(data) {
+      return data.keys().hasAll(['nomorJurnal', 'tanggal', 'keterangan', 'totalDebit', 'totalKredit', 'status', 'entries'])
+        && data.keys().hasOnly([
+          'nomorJurnal', 'tanggal', 'keterangan', 'refModul', 'refId',
+          'totalDebit', 'totalKredit', 'status', 'entries', 'createdAt', 'createdBy'
+        ])
+        && isNonEmptyStr(data.nomorJurnal, 40)
+        && isNonEmptyStr(data.tanggal, 20)
+        && isNonEmptyStr(data.keterangan, 400)
+        && (!('refModul' in data) || isOptStr(data.refModul, 40))
+        && (!('refId' in data) || isOptStr(data.refId, 128))
+        && isPosNum(data.totalDebit)
+        && isPosNum(data.totalKredit)
+        && data.totalDebit == data.totalKredit
+        && data.status in ['sah', 'koreksi', 'dibatalkan']
+        && data.entries is list && data.entries.size() >= 2 && data.entries.size() <= 10
+        && data.entries[0] is map
+        && (!('createdAt' in data) || isOptStr(data.createdAt, 40))
+        && (!('createdBy' in data) || isOptStr(data.createdBy, 128));
+    }
+
+    function isValidAuditLog(data) {
+      return data.keys().hasAll(['waktu', 'userId', 'userEmail', 'aksi', 'modul', 'ringkasan'])
+        && data.keys().hasOnly(['waktu', 'userId', 'userEmail', 'userName', 'userRole', 'aksi', 'modul', 'refId', 'ringkasan'])
+        && isNonEmptyStr(data.waktu, 40)
+        && isNonEmptyStr(data.userId, 128)
+        && isNonEmptyStr(data.userEmail, 120)
+        && (!('userName' in data) || isOptStr(data.userName, 120))
+        && (!('userRole' in data) || isOptStr(data.userRole, 30))
+        && isNonEmptyStr(data.aksi, 60)
+        && isNonEmptyStr(data.modul, 60)
+        && (!('refId' in data) || isOptStr(data.refId, 128))
+        && isNonEmptyStr(data.ringkasan, 500);
+    }
+
+    // ---------- Collection Rules ----------
+
+    match /settings/{settingId} {
+      allow get: if isValidId(settingId) && canReadFinance();
+      allow list: if canReadFinance();
+      allow create, update: if isValidId(settingId) && isAdmin() && (
+        (settingId == 'institution' && isValidSettings(incoming()))
+        || (settingId == 'invoice' && isValidInvoiceSettings(incoming()))
+      );
+      allow delete: if false;
+    }
+
+    match /users/{userId} {
+      allow get: if isValidId(userId) && isVerified() && (request.auth.uid == userId || isAdmin());
+      allow list: if isAdmin();
+      allow create: if isValidId(userId)
+        && isVerified()
+        && isValidUserProfile(incoming())
+        && incoming().uid == userId
+        && (
+          isAdmin()
+          || (
+            request.auth.uid == userId
+            && incoming().email == request.auth.token.email
+            && (
+              (isBootstrappedAdmin() && incoming().role == 'admin' && incoming().active == true)
+              || (
+                exists(/databases/$(database)/documents/roleAssignments/$(emailKey(request.auth.token.email)))
+                && get(/databases/$(database)/documents/roleAssignments/$(emailKey(request.auth.token.email))).data.active == true
+                && incoming().role == get(/databases/$(database)/documents/roleAssignments/$(emailKey(request.auth.token.email))).data.role
+                && incoming().active == true
+              )
+            )
+          )
+        );
+      allow update: if isValidId(userId)
+        && isVerified()
+        && isValidUserProfile(incoming())
+        && (
+          isAdmin()
+          || (
+            request.auth.uid == userId
+            && incoming().uid == existing().uid
+            && incoming().email == existing().email
+            && incoming().role == existing().role
+            && incoming().active == existing().active
+            && incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'updatedAt'])
+          )
+        );
+      allow delete: if false;
+    }
+
+    match /roleAssignments/{key} {
+      allow get: if isValidId(key) && isVerified() && (isAdmin() || key == emailKey(request.auth.token.email));
+      allow list: if isAdmin() || (isVerified() && resource.data.email == request.auth.token.email);
+      allow create, update: if isValidId(key) && isAdmin() && isValidRoleAssignment(incoming());
+      allow delete: if isValidId(key) && isAdmin();
+    }
+
+    match /students/{studentId} {
+      allow get: if isValidId(studentId) && canReadFinance();
+      allow list: if canReadFinance();
+      allow create: if isValidId(studentId) && canWriteFinance() && isValidStudent(incoming());
+      allow update: if isValidId(studentId) && canWriteFinance() && isValidStudent(incoming());
+      allow delete: if isValidId(studentId) && isAdmin();
+    }
+
+    match /teachers/{teacherId} {
+      allow get: if isValidId(teacherId) && canReadFinance();
+      allow list: if canReadFinance();
+      allow create: if isValidId(teacherId) && canWriteFinance() && isValidTeacher(incoming());
+      allow update: if isValidId(teacherId) && canWriteFinance() && isValidTeacher(incoming());
+      allow delete: if isValidId(teacherId) && isAdmin();
+    }
+
+    match /staff/{staffId} {
+      allow get: if isValidId(staffId) && canReadFinance();
+      allow list: if canReadFinance();
+      allow create: if isValidId(staffId) && canWriteFinance() && isValidStaff(incoming());
+      allow update: if isValidId(staffId) && canWriteFinance() && isValidStaff(incoming());
+      allow delete: if isValidId(staffId) && isAdmin();
+    }
+
+    match /cashAccounts/{accountId} {
+      allow get: if isValidId(accountId) && canReadFinance();
+      allow list: if canReadFinance();
+      allow create: if isValidId(accountId) && canWriteFinance() && isValidCashAccount(incoming());
+      allow update: if isValidId(accountId) && canWriteFinance() && isValidCashAccount(incoming());
+      allow delete: if false;
+    }
+
+    match /coa/{coaKode} {
+      allow get: if isValidId(coaKode) && canReadFinance();
+      allow list: if canReadFinance();
+      allow create, update: if isValidId(coaKode) && isAdmin() && isValidCoa(incoming());
+      allow delete: if false;
+    }
+
+    match /incomes/{incomeId} {
+      allow get: if isValidId(incomeId) && canReadFinance();
+      allow list: if canReadFinance();
+      allow create: if isValidId(incomeId) && canWriteFinance() && isValidIncome(incoming()) && incoming().createdBy == request.auth.uid;
+      allow update: if isValidId(incomeId) && canWriteFinance() && isValidIncome(incoming())
+        && (
+          isAdmin()
+          || (existing().status == 'sah' && incoming().diff(existing()).affectedKeys().hasOnly(['tanggal', 'kategori', 'sumber', 'keterangan', 'metodePembayaran', 'petugas', 'buktiRef', 'status', 'alasanBatal', 'updatedAt']))
+        );
+      allow delete: if false;
+    }
+
+    match /expenses/{expenseId} {
+      allow get: if isValidId(expenseId) && canReadFinance();
+      allow list: if canReadFinance();
+      allow create: if isValidId(expenseId) && canWriteFinance() && isValidExpense(incoming()) && incoming().createdBy == request.auth.uid;
+      allow update: if isValidId(expenseId) && canWriteFinance() && isValidExpense(incoming())
+        && (
+          isAdmin()
+          || (existing().status == 'sah' && incoming().diff(existing()).affectedKeys().hasOnly(['tanggal', 'kategori', 'keterangan', 'metodePembayaran', 'penerima', 'petugas', 'buktiRef', 'status', 'alasanBatal', 'updatedAt']))
+        );
+      allow delete: if false;
+    }
+
+    match /studentPayments/{paymentId} {
+      allow get: if isValidId(paymentId) && canReadFinance();
+      allow list: if canReadFinance();
+      allow create: if isValidId(paymentId) && canWriteFinance() && isValidStudentPayment(incoming()) && incoming().createdBy == request.auth.uid;
+      allow update: if isValidId(paymentId) && canWriteFinance() && isValidStudentPayment(incoming())
+        && (
+          isAdmin()
+          || (existing().status == 'sah' && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'alasanBatal', 'updatedAt', 'keterangan']))
+        );
+      allow delete: if false;
+    }
+
+    match /invoiceCounters/{counterId} {
+      allow get: if isValidId(counterId) && canReadFinance();
+      allow list: if canReadFinance();
+      allow create: if isValidId(counterId) && canWriteFinance() && isValidInvoiceCounter(incoming());
+      allow update: if isValidId(counterId) && canWriteFinance() && isValidInvoiceCounter(incoming())
+        && incoming().lastNumber >= existing().lastNumber;
+      allow delete: if false;
+    }
+
+    match /invoices/{invoiceId} {
+      allow get: if isValidId(invoiceId) && canReadFinance();
+      allow list: if canReadFinance();
+      allow create: if isValidId(invoiceId) && canWriteFinance() && isValidInvoice(incoming()) && incoming().createdBy == request.auth.uid;
+      allow update: if isValidId(invoiceId) && canWriteFinance() && isValidInvoice(incoming())
+        && incoming().nomorInvoice == existing().nomorInvoice
+        && incoming().tahun == existing().tahun
+        && incoming().nomorUrut == existing().nomorUrut
+        && (
+          isAdmin()
+          || (
+            existing().status != 'DIBATALKAN'
+            && incoming().status != 'DIBATALKAN'
+          )
+        );
+      allow delete: if false;
+    }
+
+    match /invoicePayments/{paymentId} {
+      allow get: if isValidId(paymentId) && canReadFinance();
+      allow list: if canReadFinance();
+      allow create: if isValidId(paymentId) && canWriteFinance() && isValidInvoicePayment(incoming()) && incoming().createdBy == request.auth.uid;
+      allow update: if isValidId(paymentId) && canWriteFinance() && isValidInvoicePayment(incoming())
+        && incoming().idempotencyKey == existing().idempotencyKey
+        && (
+          isAdmin()
+          || (existing().statusTransaksi == 'sah' && incoming().diff(existing()).affectedKeys().hasOnly(['statusTransaksi', 'alasanBatal', 'updatedAt']))
+        );
+      allow delete: if false;
+    }
+
+    match /teacherHonors/{honorId} {
+      allow get: if isValidId(honorId) && canReadFinance();
+      allow list: if canReadFinance();
+      allow create: if isValidId(honorId) && canWriteFinance() && isValidTeacherHonor(incoming()) && incoming().createdBy == request.auth.uid;
+      allow update: if isValidId(honorId) && canWriteFinance() && isValidTeacherHonor(incoming())
+        && (
+          isAdmin()
+          || (existing().status != 'dibatalkan' && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'tanggalBayar', 'akunId', 'akunNama', 'metodePembayaran', 'expenseId', 'journalId', 'alasanBatal', 'updatedAt', 'keterangan']))
+        );
+      allow delete: if false;
+    }
+
+    match /staffSalaries/{salaryId} {
+      allow get: if isValidId(salaryId) && canReadFinance();
+      allow list: if canReadFinance();
+      allow create: if isValidId(salaryId) && canWriteFinance() && isValidStaffSalary(incoming()) && incoming().createdBy == request.auth.uid;
+      allow update: if isValidId(salaryId) && canWriteFinance() && isValidStaffSalary(incoming())
+        && (
+          isAdmin()
+          || (existing().status != 'dibatalkan' && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'tanggalBayar', 'akunId', 'akunNama', 'metodePembayaran', 'expenseId', 'journalId', 'alasanBatal', 'updatedAt', 'keterangan']))
+        );
+      allow delete: if false;
+    }
+
+    match /cashMutations/{mutationId} {
+      allow get: if isValidId(mutationId) && canReadFinance();
+      allow list: if canReadFinance();
+      allow create: if isValidId(mutationId) && canWriteFinance() && isValidCashMutation(incoming()) && incoming().createdBy == request.auth.uid;
+      allow update: if isValidId(mutationId) && canWriteFinance() && isValidCashMutation(incoming())
+        && incoming().diff(existing()).affectedKeys().hasOnly(['status']);
+      allow delete: if false;
+    }
+
+    match /journals/{journalId} {
+      allow get: if isValidId(journalId) && canReadFinance();
+      allow list: if canReadFinance();
+      allow create: if isValidId(journalId) && canWriteFinance() && isValidJournal(incoming()) && incoming().createdBy == request.auth.uid;
+      allow update: if isValidId(journalId) && canWriteFinance() && isValidJournal(incoming())
+        && incoming().diff(existing()).affectedKeys().hasOnly(['status']);
+      allow delete: if false;
+    }
+
+    match /auditLogs/{logId} {
+      allow get: if isValidId(logId) && (isAdmin() || isPimpinan());
+      allow list: if isAdmin() || isPimpinan();
+      allow create: if isValidId(logId) && canWriteFinance() && isValidAuditLog(incoming()) && incoming().userId == request.auth.uid;
+      allow update, delete: if false;
+    }
+  }
+}
